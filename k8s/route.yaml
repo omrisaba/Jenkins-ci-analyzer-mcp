@@ -1,0 +1,16 @@
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: jenkins-investigator
+  labels:
+    app: jenkins-investigator
+spec:
+  to:
+    kind: Service
+    name: jenkins-investigator
+    weight: 100
+  port:
+    targetPort: mcp
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect

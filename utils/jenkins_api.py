@@ -3,12 +3,17 @@ Clean wrappers for Jenkins REST API calls.
 
 All functions raise meaningful exceptions rather than returning error strings,
 so callers (MCP tools) can decide how to surface the failure.
+
+Supports per-request credentials via contextvars (set by ASGI middleware from
+X-Jenkins-User / X-Jenkins-Token headers). Falls back to server-wide env vars
+when no per-request credentials are provided.
 """
 
 import logging
 import os
 import re
 import time
+from contextvars import ContextVar
 from functools import lru_cache
 from urllib.parse import quote
 
@@ -16,6 +21,10 @@ import requests
 from dotenv import load_dotenv
 
 logger = logging.getLogger(__name__)
+
+# Per-request credential overrides (set by ASGI middleware)
+_request_jenkins_user: ContextVar[str] = ContextVar("_request_jenkins_user", default="")
+_request_jenkins_token: ContextVar[str] = ContextVar("_request_jenkins_token", default="")
 
 _JENKINS_URL: str = ""
 _JENKINS_USER: str = ""
@@ -26,8 +35,31 @@ _configured = False
 _TIMEOUT = 30
 
 
+def set_request_credentials(user: str, token: str) -> None:
+    """Set per-request Jenkins credentials (called by ASGI middleware)."""
+    _request_jenkins_user.set(user)
+    _request_jenkins_token.set(token)
+
+
+def _get_auth() -> tuple[str, str]:
+    """Return (user, token) for the current request.
+
+    Per-request credentials (from HTTP headers) take priority over
+    server-wide credentials (from env vars / .env).
+    """
+    req_user = _request_jenkins_user.get("")
+    req_token = _request_jenkins_token.get("")
+    if req_user and req_token:
+        return (req_user, req_token)
+    return _AUTH
+
+
 def _ensure_config() -> None:
-    """Lazy one-shot config loader — validates env vars on first API call."""
+    """Lazy one-shot config loader — validates env vars on first API call.
+
+    JENKINS_USER and JENKINS_TOKEN are optional when the server expects
+    per-request credentials via headers.  Only JENKINS_URL is required.
+    """
     global _JENKINS_URL, _JENKINS_USER, _JENKINS_TOKEN, _AUTH, _VERIFY_SSL, _configured
     if _configured:
         return
@@ -35,14 +67,9 @@ def _ensure_config() -> None:
     _JENKINS_URL = os.environ.get("JENKINS_URL", "").rstrip("/")
     _JENKINS_USER = os.environ.get("JENKINS_USER", "")
     _JENKINS_TOKEN = os.environ.get("JENKINS_TOKEN", "")
-    missing = [k for k, v in {
-        "JENKINS_URL": _JENKINS_URL,
-        "JENKINS_USER": _JENKINS_USER,
-        "JENKINS_TOKEN": _JENKINS_TOKEN,
-    }.items() if not v]
-    if missing:
+    if not _JENKINS_URL:
         raise EnvironmentError(
-            f"Missing required environment variables: {', '.join(missing)}. "
+            "Missing required environment variable: JENKINS_URL. "
             "Copy .env.example to .env and fill in your credentials."
         )
     _AUTH = (_JENKINS_USER, _JENKINS_TOKEN)
@@ -83,11 +110,18 @@ _BINARY_EXTENSIONS = frozenset({
 def _get(path: str, **kwargs) -> requests.Response:
     """HTTP GET with bounded retry for transient failures (429/502/503/504)."""
     _ensure_config()
+    auth = _get_auth()
+    if not auth[0] or not auth[1]:
+        raise EnvironmentError(
+            "No Jenkins credentials available. "
+            "Either set JENKINS_USER/JENKINS_TOKEN env vars, "
+            "or pass X-Jenkins-User/X-Jenkins-Token headers."
+        )
     url = f"{_JENKINS_URL}{path}"
     for attempt in range(_MAX_RETRIES + 1):
         try:
             response = requests.get(
-                url, auth=_AUTH, timeout=_TIMEOUT, verify=_VERIFY_SSL, **kwargs,
+                url, auth=auth, timeout=_TIMEOUT, verify=_VERIFY_SSL, **kwargs,
             )
             if response.status_code in _RETRYABLE_STATUSES and attempt < _MAX_RETRIES:
                 time.sleep(_RETRY_DELAYS[attempt])

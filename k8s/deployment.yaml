@@ -1,0 +1,65 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jenkins-investigator
+  labels:
+    app: jenkins-investigator
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: jenkins-investigator
+  template:
+    metadata:
+      labels:
+        app: jenkins-investigator
+    spec:
+      containers:
+        - name: jenkins-investigator
+          image: IMAGE_REGISTRY/jenkins-investigator:latest
+          ports:
+            - containerPort: 8000
+              protocol: TCP
+          env:
+            - name: MCP_TRANSPORT
+              value: "http"
+            - name: MCP_HOST
+              value: "0.0.0.0"
+            - name: MCP_PORT
+              value: "8000"
+            - name: JENKINS_VERIFY_SSL
+              value: "true"
+            - name: TOOL_DELAY_SECONDS
+              value: "0.5"
+            - name: REQUESTS_CA_BUNDLE
+              value: "/etc/ssl/custom/jenkins-ca.pem"
+          envFrom:
+            - secretRef:
+                name: jenkins-investigator-credentials
+          volumeMounts:
+            - name: ca-cert
+              mountPath: /etc/ssl/custom
+              readOnly: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          livenessProbe:
+            tcpSocket:
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 30
+            timeoutSeconds: 5
+          readinessProbe:
+            tcpSocket:
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+      volumes:
+        - name: ca-cert
+          configMap:
+            name: jenkins-investigator-ca

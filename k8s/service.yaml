@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: jenkins-investigator
+  labels:
+    app: jenkins-investigator
+spec:
+  selector:
+    app: jenkins-investigator
+  ports:
+    - port: 8000
+      targetPort: 8000
+      protocol: TCP
+      name: mcp
+  type: ClusterIP
