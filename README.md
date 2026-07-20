@@ -139,16 +139,32 @@ The server automatically converts this to the correct Jenkins API path (`/job/my
 
 ## Configuration
 
+### Environment Variables
+
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `JENKINS_URL` | Yes | — | Base URL of your Jenkins instance |
-| `JENKINS_USER` | Yes | — | Jenkins username |
-| `JENKINS_TOKEN` | Yes | — | Jenkins API token (not your password) |
+| `JENKINS_USER` | No* | — | Jenkins username (fallback when no per-request headers) |
+| `JENKINS_TOKEN` | No* | — | Jenkins API token (fallback when no per-request headers) |
 | `JENKINS_VERIFY_SSL` | No | `true` | Set to `false` for Jenkins with self-signed or internal CA certificates |
+| `REQUESTS_CA_BUNDLE` | No | — | Path to CA certificate file for corporate/internal CAs |
 | `MCP_TRANSPORT` | No | `http` | Transport protocol: `http` (Streamable HTTP) or `stdio` |
 | `MCP_HOST` | No | `0.0.0.0` | Bind address for HTTP transport |
 | `MCP_PORT` | No | `8000` | Port for HTTP transport |
 | `TOOL_DELAY_SECONDS` | No | `2` | Delay between tool calls to avoid hitting AI provider TPM limits |
+
+*\*Required when not using per-request authentication headers.*
+
+### Per-User Authentication (HTTP Headers)
+
+When deployed as a shared server, each user supplies their own Jenkins credentials via HTTP headers in their Cursor MCP config:
+
+| Header | Description |
+|--------|-------------|
+| `X-Jenkins-User` | Jenkins username |
+| `X-Jenkins-Token` | Jenkins API token |
+
+Per-request headers take priority over server-wide `JENKINS_USER` / `JENKINS_TOKEN` env vars.
 
 ## Documentation
 
@@ -176,6 +192,89 @@ jenkins-mcp/
 ├── .gitignore
 └── pyproject.toml
 ```
+
+## OpenShift Deployment
+
+### Prerequisites
+
+- `oc` CLI logged in to your cluster
+- A container registry accessible from the cluster (e.g. `images.paas.redhat.com`)
+- The Jenkins CA certificate file (`jenkins-ca.pem`)
+
+### 1. Build and push the image
+
+```bash
+IMAGE=images.paas.redhat.com/your-org/jenkins-investigator:latest
+
+podman build -t $IMAGE .
+podman push $IMAGE
+```
+
+### 2. Create the namespace resources
+
+```bash
+NAMESPACE=your-namespace
+
+# Create the secret with Jenkins credentials
+oc create secret generic jenkins-investigator-credentials \
+  --from-literal=JENKINS_URL="https://jenkins-csb-ant-main.dno.corp.redhat.com/" \
+  --from-literal=JENKINS_USER="your-username" \
+  --from-literal=JENKINS_TOKEN="your-api-token" \
+  -n $NAMESPACE
+
+# Create the CA certificate ConfigMap
+oc create configmap jenkins-investigator-ca \
+  --from-file=jenkins-ca.pem=/path/to/jenkins-ca.pem \
+  -n $NAMESPACE
+```
+
+### 3. Deploy
+
+Update `IMAGE_REGISTRY/jenkins-investigator:latest` in `k8s/deployment.yaml` to your actual image, then:
+
+```bash
+oc apply -f k8s/deployment.yaml -n $NAMESPACE
+oc apply -f k8s/service.yaml -n $NAMESPACE
+oc apply -f k8s/route.yaml -n $NAMESPACE
+```
+
+### 4. Connect from Cursor (per-user setup)
+
+Get the route URL:
+
+```bash
+oc get route jenkins-investigator -n $NAMESPACE -o jsonpath='{.spec.host}'
+```
+
+Each user adds this to their `~/.cursor/mcp.json`, using their **own** Jenkins API token:
+
+```json
+{
+  "mcpServers": {
+    "jenkins-investigator": {
+      "url": "https://<route-host>/mcp",
+      "headers": {
+        "X-Jenkins-User": "your-jenkins-username",
+        "X-Jenkins-Token": "your-jenkins-api-token"
+      }
+    }
+  }
+}
+```
+
+To generate a Jenkins API token: Jenkins → your profile (top right) → Configure → API Token → Add new Token.
+
+> **Without headers:** If `JENKINS_USER` and `JENKINS_TOKEN` are set in the server Secret, requests without headers will fall back to those credentials. If neither headers nor env vars are set, the server returns an error.
+
+### Manifest Reference
+
+| File | Purpose |
+|------|---------|
+| `k8s/secret.yaml` | Template for Jenkins credentials (use `oc create secret` instead for real deployments) |
+| `k8s/configmap-ca.yaml` | Template for Jenkins CA certificate |
+| `k8s/deployment.yaml` | Deployment with cert mount and health checks |
+| `k8s/service.yaml` | ClusterIP service on port 8000 |
+| `k8s/route.yaml` | OpenShift route with TLS edge termination |
 
 ## Security
 

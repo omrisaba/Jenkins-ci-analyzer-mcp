@@ -2421,6 +2421,29 @@ def triage_folder(folder: str, recursive: bool = False) -> str:
     return result
 
 
+def _build_credential_middleware():
+    """ASGI middleware that extracts per-user Jenkins credentials from headers.
+
+    Clients pass X-Jenkins-User and X-Jenkins-Token headers in their MCP
+    config.  The middleware sets them as contextvars so jenkins_api._get()
+    uses them instead of the server-wide defaults.
+    """
+    from starlette.middleware import Middleware
+    from starlette.middleware.base import BaseHTTPMiddleware
+    from starlette.requests import Request
+
+    class JenkinsCredentialMiddleware(BaseHTTPMiddleware):
+        async def dispatch(self, request: Request, call_next):
+            user = request.headers.get("X-Jenkins-User", "")
+            token = request.headers.get("X-Jenkins-Token", "")
+            if user and token:
+                jenkins_api.set_request_credentials(user, token)
+            response = await call_next(request)
+            return response
+
+    return Middleware(JenkinsCredentialMiddleware)
+
+
 def main() -> None:
     import socket
 
@@ -2444,7 +2467,13 @@ def main() -> None:
             f"  Network:  http://{external_ip}:{port}/mcp",
             file=sys.stderr,
         )
-        mcp.run(transport=transport, host=host, port=port, show_banner=False)
+        mcp.run(
+            transport=transport,
+            host=host,
+            port=port,
+            show_banner=False,
+            middleware=[_build_credential_middleware()],
+        )
 
 
 if __name__ == "__main__":
